@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Field Notes PWA v2.1</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="data:,">
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; }
+    header { padding: 12px 16px; position: sticky; top: 0; backdrop-filter: blur(6px); }
+    h1 { font-size: 18px; margin: 0; }
+    main { padding: 16px; display: grid; gap: 16px; }
+    button, input, select { font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid #9995; }
+    .card { border: 1px solid #9995; border-radius: 16px; padding: 16px; }
+    video, canvas { width: 100%; max-height: 60vh; border-radius: 12px; background: #0002; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .muted { opacity: .7; font-size: 12px; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+    .thumb { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid #9995; }
+    .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Field Notes — Camera Smoke Test</h1>
+  <div class="muted">GitHub Pages-ready scaffold. Installs as PWA and works over HTTPS.</div>
+</header>
+<main>
+  <section class="card">
+    <div class="row">
+      <button id="btnCamera">Open camera (full screen)</button>
+      <button id="btnSnap" disabled>Snap</button>
+      <button id="btnClear">Clear Gallery</button>
+    </div>
+    <video id="video" playsinline></video>
+    <canvas id="canvas" hidden></canvas>
+    <div class="muted" id="status"></div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <input id="project" placeholder="Project name" aria-label="Project name" />
+      <button id="btnExport">Export CSV</button>
+    </div>
+    <div class="gallery" id="gallery"></div>
+  </section>
+</main>
+
+<script>
+(async function(){
+  // Service worker (relative scope for GitHub Pages subpath)
+  if ('serviceWorker' in navigator) {
+    try {
+      await navigator.serviceWorker.register('./sw.js', { scope: './' });
+      console.log('[SW] registered');
+    } catch (e) { console.warn('SW register failed', e); }
+  }
+
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const g = document.getElementById('gallery');
+  const st = document.getElementById('status');
+  const btnCamera = document.getElementById('btnCamera');
+  const btnSnap = document.getElementById('btnSnap');
+  const btnClear = document.getElementById('btnClear');
+  const btnExport = document.getElementById('btnExport');
+  const project = document.getElementById('project');
+
+  let mediaStream = null;
+  let db = JSON.parse(localStorage.getItem('fnpwa_v2.1') || '[]');
+
+  function setStatus(msg){ st.textContent = msg; }
+
+  function drawGallery(){
+    g.innerHTML = '';
+    db.forEach((rec, i) => {
+      (rec.images || []).forEach((src, j) => {
+        const div = document.createElement('div');
+        div.className = 'thumb';
+        const img = new Image();
+        img.src = src;
+        img.alt = `#${i+1}-${j+1}`;
+        div.appendChild(img);
+        g.appendChild(div);
+      });
+    });
+    setStatus(`${db.length} record(s), ${db.reduce((a,r)=>a+(r.images?.length||0),0)} image(s)`);
+  }
+
+  function save(){ localStorage.setItem('fnpwa_v2.1', JSON.stringify(db)); }
+
+  // Compress to max 1600px, quality 0.85
+  async function snapAndStore(){
+    const v = video;
+    const w = v.videoWidth, h = v.videoHeight;
+    if (!w || !h) return;
+    const maxSide = 1600;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const W = Math.round(w * scale), H = Math.round(h * scale);
+
+    canvas.hidden = false;
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(v, 0, 0, W, H);
+
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85));
+    const dataUrl = await blobToDataURL(blob);
+
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth()+1).padStart(2,'0');
+    const dd = String(now.getDate()).padStart(2,'0');
+    const dateStr = `${yyyy}${mm}${dd}`;
+
+    const seq = (db.filter(r => r.date === dateStr).length + 1).toString().padStart(3, '0');
+    const sampleId = `${dateStr}-${seq}`;
+
+    const rec = { id: sampleId, date: dateStr, project: project.value || '', images: [dataUrl] };
+    db.push(rec);
+    save();
+    drawGallery();
+  }
+
+  function blobToDataURL(blob){
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = reject;
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  async function openCamera(){
+    try{
+      mediaStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      video.srcObject = mediaStream;
+      await video.play();
+      btnSnap.disabled = false;
+      setStatus('Camera ready');
+      if (document.fullscreenEnabled) {
+        document.documentElement.requestFullscreen().catch(()=>{});
+      }
+    }catch(err){
+      console.error(err);
+      setStatus('Camera permission denied or not available.');
+    }
+  }
+
+  function toCSV(rows){
+    const esc = (s) => '"'+String(s).replace(/"/g,'""')+'"';
+    const header = ['id','date','project','images'].map(esc).join(',');
+    const body = rows.map(r => [r.id, r.date, r.project, (r.images||[]).length].map(esc).join(',')).join('\n');
+    return header + '\n' + body + '\n';
+  }
+
+  btnCamera.addEventListener('click', openCamera);
+  btnSnap.addEventListener('click', snapAndStore);
+  btnClear.addEventListener('click', () => { db = []; save(); drawGallery(); });
+  btnExport.addEventListener('click', () => {
+    const csv = toCSV(db);
+    const yy = new Date().toISOString().slice(0,10).replace(/-/g,'');
+    const filename = `${yy}_${(project.value||'project')}.csv`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv'}));
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  drawGallery();
+})();
+</script>
+</body>
+</html>
